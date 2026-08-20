@@ -7,24 +7,29 @@ the records rotate daily, honour `$conf['dontlog']`, and show up in the
 ## What it writes
 
 One file per day at `$conf['logdir']/logged/YYYY-MM-DD.log` — by default
-`data/log/logged/`. One line per request, three tab-separated columns:
+`data/log/logged/`. Each request costs two lines: a summary, then its full
+record as an indented detail line, which is the shape DokuWiki's Log Viewer
+renders as an entry with its details folded underneath.
 
 ```
-2026-08-20 14:03:11	192.0.2.10	{"id":"wiki:syntax","act":"edit","user":"bob","query":"id=wiki:syntax&do=edit","ua":"Mozilla/5.0 ..."}
+2026-08-20 14:03:11		edit wiki:syntax
+  {"id":"wiki:syntax","act":"edit","ip":"192.0.2.10","user":"bob","query":"id=wiki:syntax&do=edit","ua":"Mozilla/5.0 …"}
+2026-08-20 14:03:19		media wiki:logo.png
+  {"id":"wiki:logo.png","act":"media","ip":"192.0.2.10","user":"bob","query":"","ua":"Mozilla/5.0 …"}
 ```
 
-| Column | Contents                                     |
-| ------ | -------------------------------------------- |
-| 1      | Timestamp, `Y-m-d H:i:s`                     |
-| 2      | Client IP, as resolved by DokuWiki           |
-| 3      | The rest of the record, as a JSON object     |
+The summary line is the facility's own three tab-separated columns: the
+timestamp, an empty source column — a file and line number mean nothing for a
+request — and the message, which is the action followed by the page.
 
-The JSON object holds:
+The detail line is indented by two spaces and holds the whole record as one
+compact JSON object:
 
 | Key     | Meaning                                                                |
 | ------- | ---------------------------------------------------------------------- |
 | `id`    | Page id, or media id for a media request                               |
 | `act`   | Action (`show`, `edit`, `save`, …), or `media` for a media request     |
+| `ip`    | Client IP, as resolved by DokuWiki                                     |
 | `user`  | Logged in user, empty for anonymous visitors                           |
 | `host`  | Reverse DNS name of the client                                         |
 | `query` | Raw query string                                                       |
@@ -33,24 +38,40 @@ The JSON object holds:
 `id` and `act` are always written. The others appear only while their setting is
 on, so the shape of the object follows your configuration.
 
+The JSON is compact rather than pretty printed on purpose: with an entry per
+request, pretty printing would cost nine lines where two will do, and would
+break each record across lines that no longer parse on their own.
+
 Because the payload is JSON, anything a client sends is escaped: a user agent or
-query string containing quotes, tabs or newlines can neither break the one line
+query string containing quotes, tabs or newlines can neither break the two lines
 per request structure nor forge an extra entry.
 
 ### Reading the log
 
 The Log Viewer admin panel gives you a date picker and a table. From the shell,
-the third column is a stream of JSON objects, so `jq` works directly:
+the indented lines are a stream of JSON objects, so stripping the indent hands
+the whole log to `jq`:
 
 ```sh
+# every detail line, as JSON
+details() { grep -h '^  ' "$@" | cut -c3-; }
+
 # hits per user, busiest first
-cut -f3 data/log/logged/*.log | jq -r .user | sort | uniq -c | sort -rn
+details data/log/logged/*.log | jq -r .user | sort | uniq -c | sort -rn
 
 # every edit made today
-cut -f3 data/log/logged/$(date +%F).log | jq 'select(.act == "edit")'
+details data/log/logged/$(date +%F).log | jq 'select(.act == "edit")'
 
 # unique visitors per day
-for f in data/log/logged/*.log; do echo "$(basename "$f" .log) $(cut -f2 "$f" | sort -u | wc -l)"; done
+for f in data/log/logged/*.log; do
+    echo "$(basename "$f" .log) $(details "$f" | jq -r .ip | sort -u | wc -l)"
+done
+```
+
+To skim without `jq`, the summary lines alone read as a plain activity list:
+
+```sh
+grep -hv '^  ' data/log/logged/*.log | cut -f3 | sort | uniq -c | sort -rn
 ```
 
 ## Configuration
@@ -58,7 +79,7 @@ for f in data/log/logged/*.log; do echo "$(basename "$f" .log) $(cut -f2 "$f" | 
 | Setting        | Default | Effect                                                                                       |
 | -------------- | ------- | -------------------------------------------------------------------------------------------- |
 | `enabled`      | on      | Master switch                                                                                 |
-| `ip`           | on      | Write the client IP in column 2                                                               |
+| `ip`           | on      | Include `ip`                                                                                  |
 | `user`         | on      | Include `user`                                                                                |
 | `host_name`    | **off** | Include `host`. This is a reverse DNS lookup on every request and blocks the response until it finishes or times out — switch it on only if your resolver is fast and local |
 | `query_string` | on      | Include `query`                                                                               |

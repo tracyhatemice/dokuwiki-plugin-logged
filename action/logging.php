@@ -71,13 +71,11 @@ class action_plugin_logged_logging extends ActionPlugin
         if (!$this->getConf('enabled')) return;
 
         $record = new RequestRecord($this->context($id, $act), $this->options());
+        if ($record->isExcluded()) return;
 
-        $json = $record->toJson();
-        if ($json === null) return; // excluded namespace
-
-        // the IP goes in the facility's own source column, which puts it in its
-        // own field in the logviewer table rather than inside the JSON blob
-        Logger::getInstance(self::FACILITY)->log($json, null, $record->ip());
+        // a short summary as the message, the full record as the indented
+        // details line below it; file and line have no meaning for a request
+        Logger::getInstance(self::FACILITY)->log($record->message(), $record->details(), null, null);
     }
 
     /**

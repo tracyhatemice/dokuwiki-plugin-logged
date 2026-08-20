@@ -39,7 +39,7 @@ class RequestRecordTest extends DokuWikiTest
 
     protected function decode(RequestRecord $record): array
     {
-        $json = $record->toJson();
+        $json = $record->details();
         $this->assertNotNull($json);
 
         return json_decode($json, true, 512, JSON_THROW_ON_ERROR);
@@ -51,6 +51,7 @@ class RequestRecordTest extends DokuWikiTest
             [
                 'id' => 'wiki:syntax',
                 'act' => 'show',
+                'ip' => '192.0.2.10',
                 'user' => 'bob',
                 'host' => 'client.example.org',
                 'query' => 'id=wiki:syntax&do=show',
@@ -63,6 +64,7 @@ class RequestRecordTest extends DokuWikiTest
     public function testIdAndActionAreAlwaysLogged()
     {
         $fields = $this->decode($this->record([], [
+            'ip' => 0,
             'user' => 0,
             'host_name' => 0,
             'query_string' => 0,
@@ -84,6 +86,7 @@ class RequestRecordTest extends DokuWikiTest
     public static function provideOptionalFields()
     {
         return [
+            'ip' => ['ip', 'ip'],
             'user' => ['user', 'user'],
             'host name' => ['host_name', 'host'],
             'query string' => ['query_string', 'query'],
@@ -108,17 +111,35 @@ class RequestRecordTest extends DokuWikiTest
         $this->assertArrayNotHasKey('user', $this->decode($this->record([], ['user' => '0'])));
     }
 
-    public function testIpIsReportedSeparatelyFromTheJson()
+    /**
+     * @dataProvider provideMessages
+     */
+    public function testMessageSummarisesTheRequest($act, $id, $expected)
     {
-        $record = $this->record();
-
-        $this->assertSame('192.0.2.10', $record->ip());
-        $this->assertArrayNotHasKey('ip', $this->decode($record));
+        $this->assertSame($expected, $this->record(['id' => $id, 'act' => $act])->message());
     }
 
-    public function testIpIsEmptyWhenDisabled()
+    public static function provideMessages()
     {
-        $this->assertSame('', $this->record([], ['ip' => 0])->ip());
+        return [
+            'a page view' => ['show', 'wiki:syntax', 'show wiki:syntax'],
+            'an edit' => ['edit', 'wiki:syntax', 'edit wiki:syntax'],
+            'a media fetch' => ['media', 'wiki:logo.png', 'media wiki:logo.png'],
+            'an action with no page' => ['login', '', 'login'],
+            'neither' => ['', '', ''],
+        ];
+    }
+
+    /**
+     * One entry per request means the details must not be pretty printed, or
+     * every request would cost eight lines instead of one.
+     */
+    public function testDetailsAreASingleCompactLine()
+    {
+        $json = $this->record()->details();
+
+        $this->assertStringNotContainsString("\n", $json);
+        $this->assertStringNotContainsString('    ', $json);
     }
 
     /**
@@ -128,7 +149,7 @@ class RequestRecordTest extends DokuWikiTest
     {
         $record = $this->record(['id' => $id], ['ns_exclude' => $nsExclude]);
 
-        $this->assertSame($excluded, $record->toJson() === null);
+        $this->assertSame($excluded, $record->isExcluded());
     }
 
     public static function provideExclusions()
@@ -164,12 +185,12 @@ class RequestRecordTest extends DokuWikiTest
 
         foreach (['en:playground', 'jp:playground', 'de:playground:sub'] as $id) {
             $record = $this->record(['id' => $id], ['ns_exclude' => $pattern]);
-            $this->assertNull($record->toJson(), "$id should have been excluded");
+            $this->assertTrue($record->isExcluded(), "$id should have been excluded");
         }
 
         foreach (['en:wiki:syntax', 'playground', 'en:playgrounds'] as $id) {
             $record = $this->record(['id' => $id], ['ns_exclude' => $pattern]);
-            $this->assertNotNull($record->toJson(), "$id should have been logged");
+            $this->assertFalse($record->isExcluded(), "$id should have been logged");
         }
     }
 
@@ -182,7 +203,7 @@ class RequestRecordTest extends DokuWikiTest
     {
         $record = $this->record([], ['ns_exclude' => '(unclosed']);
 
-        $this->assertNotNull($record->toJson());
+        $this->assertFalse($record->isExcluded());
     }
 
     public function testPatternIsMatchedAgainstTheIdOnly()
@@ -192,7 +213,7 @@ class RequestRecordTest extends DokuWikiTest
             ['ns_exclude' => 'playground']
         );
 
-        $this->assertNotNull($record->toJson());
+        $this->assertFalse($record->isExcluded());
     }
 
     /**
@@ -204,7 +225,7 @@ class RequestRecordTest extends DokuWikiTest
         $json = $this->record([
             'ua' => "evil\"\t\r\nMozilla\\",
             'query' => "id=x\nfake",
-        ])->toJson();
+        ])->details();
 
         $this->assertStringNotContainsString("\n", $json);
         $this->assertStringNotContainsString("\r", $json);
@@ -217,7 +238,7 @@ class RequestRecordTest extends DokuWikiTest
 
     public function testInvalidUtf8DoesNotLoseTheRecord()
     {
-        $json = $this->record(['ua' => "bad\xB1\x31utf8"])->toJson();
+        $json = $this->record(['ua' => "bad\xB1\x31utf8"])->details();
 
         $this->assertNotNull($json);
         $fields = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
@@ -229,10 +250,10 @@ class RequestRecordTest extends DokuWikiTest
         $record = new RequestRecord([], $this->options);
 
         $this->assertSame(
-            ['id' => '', 'act' => '', 'user' => '', 'host' => '', 'query' => '', 'ua' => ''],
+            ['id' => '', 'act' => '', 'ip' => '', 'user' => '', 'host' => '', 'query' => '', 'ua' => ''],
             $this->decode($record)
         );
-        $this->assertSame('', $record->ip());
+        $this->assertSame('', $record->message());
     }
 
     public function testMissingOptionsDoNotWarn()
@@ -240,6 +261,6 @@ class RequestRecordTest extends DokuWikiTest
         $record = new RequestRecord($this->context, []);
 
         $this->assertSame(['id' => 'wiki:syntax', 'act' => 'show'], $this->decode($record));
-        $this->assertSame('', $record->ip());
+        $this->assertFalse($record->isExcluded());
     }
 }

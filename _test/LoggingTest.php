@@ -83,26 +83,52 @@ class LoggingTest extends DokuWikiTest
         );
     }
 
-    public function testPageRequestIsLoggedAsOneLine()
+    public function testPageRequestIsLoggedAsASummaryAndADetailLine()
     {
         $this->requestPage('wiki:syntax', 'edit');
 
         $lines = $this->loggedLines();
-        $this->assertCount(1, $lines);
+        $this->assertCount(2, $lines);
 
-        [$datetime, $ip, $json] = explode("\t", $lines[0]);
-
+        // the summary line: timestamp, an empty source column, the message
+        [$datetime, $source, $message] = explode("\t", $lines[0]);
         $this->assertMatchesRegularExpression('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $datetime);
-        $this->assertSame('172.17.18.19', $ip);
+        $this->assertSame('', $source, 'file and line are not meaningful for a request');
+        $this->assertSame('edit wiki:syntax', $message);
+
+        // the detail line, indented by two spaces as the log viewer expects
+        $this->assertStringStartsWith('  ', $lines[1]);
         $this->assertSame(
             [
                 'id' => 'wiki:syntax',
                 'act' => 'edit',
+                'ip' => '172.17.18.19',
                 'user' => '',
                 'query' => '?id=',
                 'ua' => 'Mozilla/5.0 (X11; OpenBSD amd64; rv:11.0) Gecko/20100101 Firefox/11.0',
             ],
-            json_decode($json, true, 512, JSON_THROW_ON_ERROR)
+            json_decode(substr($lines[1], 2), true, 512, JSON_THROW_ON_ERROR)
+        );
+    }
+
+    /**
+     * Two lines per request, not the nine that pretty printed details would
+     * cost, and the indented lines stay readable as a stream of JSON.
+     */
+    public function testEachRequestCostsExactlyTwoLines()
+    {
+        $this->requestPage('wiki:syntax');
+        $this->requestPage('wiki:dokuwiki');
+        $this->requestMedia('wiki:logo.png');
+
+        $lines = $this->loggedLines();
+        $this->assertCount(6, $lines);
+
+        $details = array_values(array_filter($lines, fn($line) => str_starts_with($line, '  ')));
+        $this->assertCount(3, $details);
+        $this->assertSame(
+            ['wiki:syntax', 'wiki:dokuwiki', 'wiki:logo.png'],
+            array_map(fn($line) => json_decode(substr($line, 2), true)['id'], $details)
         );
     }
 
@@ -144,10 +170,7 @@ class LoggingTest extends DokuWikiTest
         $this->requestPage('wiki:syntax');
         $this->requestPage('playground:test');
 
-        $this->assertSame(['playground:test'], array_column(
-            array_map(fn($line) => json_decode(explode("\t", $line)[2], true), $this->loggedLines()),
-            'id'
-        ));
+        $this->assertSame('show playground:test', $this->onlyMessage());
     }
 
     /**
@@ -186,9 +209,8 @@ class LoggingTest extends DokuWikiTest
 
         $this->requestPage('wiki:syntax');
 
-        [, $ip, $json] = explode("\t", $this->loggedLines()[0]);
-        $this->assertSame('', $ip);
-        $this->assertSame(['id' => 'wiki:syntax', 'act' => 'show'], json_decode($json, true));
+        $this->assertSame('show wiki:syntax', $this->onlyMessage());
+        $this->assertSame(['id' => 'wiki:syntax', 'act' => 'show'], $this->decodeOnlyLine());
     }
 
     /**
@@ -204,7 +226,7 @@ class LoggingTest extends DokuWikiTest
 
         $this->requestPage('wiki:syntax');
 
-        $this->assertCount(1, $this->loggedLines());
+        $this->assertCount(2, $this->loggedLines());
         $this->assertSame('wiki:syntax', $this->decodeOnlyLine()['id']);
     }
 
@@ -223,11 +245,16 @@ class LoggingTest extends DokuWikiTest
 
         $this->requestPage('wiki:syntax');
 
-        [, $ip, $json] = explode("\t", $this->loggedLines()[0]);
-        $this->assertSame('0.0.0.0', $ip); // DokuWiki's fallback for an unknown address
         $this->assertSame(
-            ['id' => 'wiki:syntax', 'act' => 'show', 'user' => '', 'query' => '', 'ua' => ''],
-            json_decode($json, true, 512, JSON_THROW_ON_ERROR)
+            [
+                'id' => 'wiki:syntax',
+                'act' => 'show',
+                'ip' => '0.0.0.0', // DokuWiki's fallback for an unknown address
+                'user' => '',
+                'query' => '',
+                'ua' => '',
+            ],
+            $this->decodeOnlyLine()
         );
     }
 
@@ -262,11 +289,26 @@ class LoggingTest extends DokuWikiTest
         $this->assertTrue($setting->hasError());
     }
 
+    /**
+     * The decoded details of the single request expected in the log.
+     */
     protected function decodeOnlyLine(): array
     {
         $lines = $this->loggedLines();
-        $this->assertCount(1, $lines);
+        $this->assertCount(2, $lines);
+        $this->assertStringStartsWith('  ', $lines[1]);
 
-        return json_decode(explode("\t", $lines[0])[2], true, 512, JSON_THROW_ON_ERROR);
+        return json_decode(substr($lines[1], 2), true, 512, JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * The message of the single request expected in the log.
+     */
+    protected function onlyMessage(): string
+    {
+        $lines = $this->loggedLines();
+        $this->assertCount(2, $lines);
+
+        return explode("\t", $lines[0])[2];
     }
 }
