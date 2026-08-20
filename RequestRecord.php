@@ -28,6 +28,9 @@ final class RequestRecord
         'user_agent' => 'ua',
     ];
 
+    /** Request types logged when log_types is missing entirely */
+    private const DEFAULT_TYPES = 'page,media';
+
     /** Regex delimiter for ns_exclude, matching config's SettingRegex */
     private const EXCLUDE_DELIMITER = '/';
 
@@ -35,13 +38,52 @@ final class RequestRecord
     private const EXCLUDE_FLAGS = 'ui';
 
     /**
-     * @param array $context Request data: id, act, ip, user, host, query, ua
-     * @param array $options Plugin configuration: the toggles above plus ns_exclude
+     * @param array $context Request data: type, admin, id, act, ip, user, host, query, ua
+     * @param array $options Plugin configuration: the toggles above, log_types,
+     *                       skip_admin and ns_exclude
      */
     public function __construct(
         private readonly array $context,
         private readonly array $options
     ) {
+    }
+
+    /**
+     * Should this request be left out of the log?
+     *
+     * Every filtering rule lives here, so there is one place to look for the
+     * answer to "why is this request not in my log".
+     */
+    public function isExcluded(): bool
+    {
+        return !$this->isTypeLogged()
+            || $this->isSkippedAdmin()
+            || $this->matchesExcludePattern();
+    }
+
+    /**
+     * Is this kind of request — a page view or a media fetch — logged at all?
+     *
+     * A missing setting falls back to logging both, so a gap in the config
+     * cannot silently switch the whole log off. An empty one really does mean
+     * neither, because that is an admin clearing both boxes on purpose.
+     */
+    private function isTypeLogged(): bool
+    {
+        $raw = $this->options['log_types'] ?? self::DEFAULT_TYPES;
+        if (!is_string($raw)) return true;
+
+        $types = array_filter(array_map('trim', explode(',', $raw)));
+
+        return in_array($this->value('type'), $types, true);
+    }
+
+    /**
+     * Is this an admin's request, on a wiki that would rather not log those?
+     */
+    private function isSkippedAdmin(): bool
+    {
+        return $this->enabled('skip_admin') && !empty($this->context['admin']);
     }
 
     /**
@@ -57,7 +99,7 @@ final class RequestRecord
      * logging: for an audit log, recording too much beats silently recording
      * nothing.
      */
-    public function isExcluded(): bool
+    private function matchesExcludePattern(): bool
     {
         $pattern = $this->options['ns_exclude'] ?? '';
         if (!is_string($pattern) || $pattern === '') return false;

@@ -79,6 +79,8 @@ grep -hv '^  ' data/log/logged/*.log | cut -f3 | sort | uniq -c | sort -rn
 | Setting        | Default | Effect                                                                                       |
 | -------------- | ------- | -------------------------------------------------------------------------------------------- |
 | `enabled`      | on      | Master switch                                                                                 |
+| `log_types`    | both    | Which kinds of request to log: wiki pages, media files, or both. Clearing both stops logging  |
+| `skip_admin`   | off     | Leave out requests made while logged in as a superuser                                        |
 | `ip`           | on      | Include `ip`                                                                                  |
 | `user`         | on      | Include `user`                                                                                |
 | `host_name`    | **off** | Include `host`. This is a reverse DNS lookup on every request and blocks the response until it finishes or times out — switch it on only if your resolver is fast and local |
@@ -88,6 +90,11 @@ grep -hv '^  ' data/log/logged/*.log | cut -f3 | sort | uniq -c | sort -rn
 
 To turn the log off entirely without disabling the plugin, add `logged` to
 DokuWiki's own `dontlog` setting.
+
+`skip_admin` covers superusers only — the accounts listed in DokuWiki's
+`superuser` setting — not managers. It is off by default, and worth leaving off
+if you treat this as an audit trail rather than traffic statistics: a log that
+exempts the most privileged accounts cannot answer "who deleted that page".
 
 ### Excluding pages
 

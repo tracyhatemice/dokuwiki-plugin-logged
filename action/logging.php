@@ -50,7 +50,7 @@ class action_plugin_logged_logging extends ActionPlugin
             [$act] = array_keys($act);
         }
 
-        $this->write((string)$ID, is_scalar($act) ? (string)$act : 'show');
+        $this->write('page', (string)$ID, is_scalar($act) ? (string)$act : 'show');
     }
 
     /**
@@ -60,17 +60,17 @@ class action_plugin_logged_logging extends ActionPlugin
     {
         $media = is_array($event->data) ? ($event->data['media'] ?? '') : '';
 
-        $this->write(is_scalar($media) ? (string)$media : '', 'media');
+        $this->write('media', is_scalar($media) ? (string)$media : '', 'media');
     }
 
     /**
      * Assemble the record and hand it to the log facility.
      */
-    private function write(string $id, string $act): void
+    private function write(string $type, string $id, string $act): void
     {
         if (!$this->getConf('enabled')) return;
 
-        $record = new RequestRecord($this->context($id, $act), $this->options());
+        $record = new RequestRecord($this->context($type, $id, $act), $this->options());
         if ($record->isExcluded()) return;
 
         // a short summary as the message, the full record as the indented
@@ -81,7 +81,7 @@ class action_plugin_logged_logging extends ActionPlugin
     /**
      * Collect everything about the current request that may be logged.
      */
-    private function context(string $id, string $act): array
+    private function context(string $type, string $id, string $act): array
     {
         /* @var dokuwiki\Input\Input $INPUT */
         global $INPUT;
@@ -89,6 +89,9 @@ class action_plugin_logged_logging extends ActionPlugin
         $ip = clientIP(true);
 
         return [
+            'type' => $type,
+            // only ask who this is when the answer can change the outcome
+            'admin' => $this->getConf('skip_admin') && auth_isadmin(),
             'id' => $id,
             'act' => $act,
             'ip' => $ip,
@@ -106,6 +109,8 @@ class action_plugin_logged_logging extends ActionPlugin
     private function options(): array
     {
         return [
+            'log_types' => $this->getConf('log_types'),
+            'skip_admin' => $this->getConf('skip_admin'),
             'ip' => $this->getConf('ip'),
             'user' => $this->getConf('user'),
             'host_name' => $this->getConf('host_name'),

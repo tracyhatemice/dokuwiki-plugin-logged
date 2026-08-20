@@ -14,6 +14,8 @@ use DokuWikiTest;
 class RequestRecordTest extends DokuWikiTest
 {
     protected array $context = [
+        'type' => 'page',
+        'admin' => false,
         'id' => 'wiki:syntax',
         'act' => 'show',
         'ip' => '192.0.2.10',
@@ -24,6 +26,8 @@ class RequestRecordTest extends DokuWikiTest
     ];
 
     protected array $options = [
+        'log_types' => 'page,media',
+        'skip_admin' => 0,
         'ip' => 1,
         'user' => 1,
         'host_name' => 1,
@@ -206,6 +210,14 @@ class RequestRecordTest extends DokuWikiTest
         $this->assertFalse($record->isExcluded());
     }
 
+    public function testTypeAndAdminAreNotLoggedAsFields()
+    {
+        $fields = $this->decode($this->record());
+
+        $this->assertArrayNotHasKey('type', $fields);
+        $this->assertArrayNotHasKey('admin', $fields);
+    }
+
     public function testPatternIsMatchedAgainstTheIdOnly()
     {
         $record = $this->record(
@@ -214,6 +226,78 @@ class RequestRecordTest extends DokuWikiTest
         );
 
         $this->assertFalse($record->isExcluded());
+    }
+
+    /**
+     * @dataProvider provideTypes
+     */
+    public function testRequestTypeCanBeSwitchedOff($logTypes, $type, $excluded)
+    {
+        $record = $this->record(['type' => $type], ['log_types' => $logTypes]);
+
+        $this->assertSame($excluded, $record->isExcluded());
+    }
+
+    public static function provideTypes()
+    {
+        return [
+            'both, a page' => ['page,media', 'page', false],
+            'both, a media fetch' => ['page,media', 'media', false],
+            'pages only, a page' => ['page', 'page', false],
+            'pages only, a media fetch' => ['page', 'media', true],
+            'media only, a page' => ['media', 'page', true],
+            'media only, a media fetch' => ['media', 'media', false],
+            'neither logs nothing' => ['', 'page', true],
+            'order does not matter' => ['media,page', 'page', false],
+            'surrounding whitespace' => ['page , media', 'media', false],
+            'an unknown type is not logged' => ['page,media', 'comment', true],
+        ];
+    }
+
+    /**
+     * A gap in the config must not silently switch the whole log off.
+     */
+    public function testMissingTypeSettingLogsBoth()
+    {
+        foreach (['page', 'media'] as $type) {
+            $options = $this->options;
+            unset($options['log_types']);
+
+            $record = new RequestRecord(['type' => $type] + $this->context, $options);
+            $this->assertFalse($record->isExcluded(), "$type should have been logged");
+        }
+    }
+
+    /**
+     * @dataProvider provideAdmins
+     */
+    public function testAdminRequestsCanBeSkipped($skipAdmin, $isAdmin, $excluded)
+    {
+        $record = $this->record(['admin' => $isAdmin], ['skip_admin' => $skipAdmin]);
+
+        $this->assertSame($excluded, $record->isExcluded());
+    }
+
+    public static function provideAdmins()
+    {
+        return [
+            'off, an admin' => [0, true, false],
+            'off, an ordinary user' => [0, false, false],
+            'on, an admin' => [1, true, true],
+            'on, an ordinary user' => [1, false, false],
+            'on as a string, an admin' => ['1', true, true],
+            'on, admin flag absent' => [1, null, false],
+        ];
+    }
+
+    public function testAdminSkipAppliesToMediaToo()
+    {
+        $record = $this->record(
+            ['type' => 'media', 'admin' => true],
+            ['skip_admin' => 1]
+        );
+
+        $this->assertTrue($record->isExcluded());
     }
 
     /**
@@ -254,6 +338,7 @@ class RequestRecordTest extends DokuWikiTest
             $this->decode($record)
         );
         $this->assertSame('', $record->message());
+        $this->assertTrue($record->isExcluded(), 'a request of no known type is not logged');
     }
 
     public function testMissingOptionsDoNotWarn()

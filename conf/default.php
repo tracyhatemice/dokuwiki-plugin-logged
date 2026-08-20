@@ -8,6 +8,8 @@
  */
 
 $conf['enabled'] = 1;
+$conf['log_types'] = 'page,media';
+$conf['skip_admin'] = 0;
 $conf['ip'] = 1;
 $conf['user'] = 1;
 // off by default: this is a blocking reverse DNS lookup on every request

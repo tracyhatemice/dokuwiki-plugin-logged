@@ -23,9 +23,15 @@ class LoggingTest extends DokuWikiTest
     {
         parent::setUp();
 
-        global $conf;
+        global $conf, $auth, $USERINFO;
+        $conf['superuser'] = 'adminuser';
+        $auth = new \dokuwiki\test\mock\AuthPlugin();
+        $USERINFO = null;
+
         $conf['plugin']['logged'] = [
             'enabled' => 1,
+            'log_types' => 'page,media',
+            'skip_admin' => 0,
             'ip' => 1,
             'user' => 1,
             'host_name' => 0,
@@ -50,6 +56,19 @@ class LoggingTest extends DokuWikiTest
         if (!file_exists($this->logfile())) return [];
 
         return explode("\n", rtrim(file_get_contents($this->logfile()), "\n"));
+    }
+
+    /**
+     * Log a user in, as DokuWiki does: the name in $INPUT, the groups in
+     * $USERINFO. Without the groups, auth_ismanager() falls back to querying
+     * the auth backend for them.
+     */
+    protected function loginAs(string $user, array $groups = ['user']): void
+    {
+        global $INPUT, $USERINFO;
+
+        $INPUT->server->set('REMOTE_USER', $user);
+        $USERINFO = ['grps' => $groups];
     }
 
     protected function requestPage(string $id, string $act = 'show'): void
@@ -134,8 +153,7 @@ class LoggingTest extends DokuWikiTest
 
     public function testLoggedInUserIsRecorded()
     {
-        global $INPUT;
-        $INPUT->server->set('REMOTE_USER', 'testuser');
+        $this->loginAs('testuser');
 
         $this->requestPage('wiki:syntax');
 
@@ -287,6 +305,77 @@ class LoggingTest extends DokuWikiTest
 
         $this->assertFalse($setting->update('(unclosed'));
         $this->assertTrue($setting->hasError());
+    }
+
+    public function testMediaLoggingCanBeSwitchedOff()
+    {
+        global $conf;
+        $conf['plugin']['logged']['log_types'] = 'page';
+
+        $this->requestMedia('wiki:logo.png');
+        $this->assertSame([], $this->loggedLines());
+
+        $this->requestPage('wiki:syntax');
+        $this->assertSame('show wiki:syntax', $this->onlyMessage());
+    }
+
+    public function testPageLoggingCanBeSwitchedOff()
+    {
+        global $conf;
+        $conf['plugin']['logged']['log_types'] = 'media';
+
+        $this->requestPage('wiki:syntax');
+        $this->assertSame([], $this->loggedLines());
+
+        $this->requestMedia('wiki:logo.png');
+        $this->assertSame('media wiki:logo.png', $this->onlyMessage());
+    }
+
+    public function testNeitherTypeLogsNothing()
+    {
+        global $conf;
+        $conf['plugin']['logged']['log_types'] = '';
+
+        $this->requestPage('wiki:syntax');
+        $this->requestMedia('wiki:logo.png');
+
+        $this->assertSame([], $this->loggedLines());
+    }
+
+    public function testAdminRequestsAreSkipped()
+    {
+        global $conf;
+        $conf['plugin']['logged']['skip_admin'] = 1;
+        $this->loginAs('adminuser');
+
+        $this->assertTrue(auth_isadmin(), 'the test user must really be an admin');
+
+        $this->requestPage('wiki:syntax');
+        $this->requestMedia('wiki:logo.png');
+
+        $this->assertSame([], $this->loggedLines());
+    }
+
+    public function testOrdinaryUsersAreStillLoggedWhenAdminsAreSkipped()
+    {
+        global $conf;
+        $conf['plugin']['logged']['skip_admin'] = 1;
+        $this->loginAs('bob');
+
+        $this->assertFalse(auth_isadmin());
+
+        $this->requestPage('wiki:syntax');
+
+        $this->assertSame('bob', $this->decodeOnlyLine()['user']);
+    }
+
+    public function testAdminRequestsAreLoggedWhileTheSettingIsOff()
+    {
+        $this->loginAs('adminuser');
+
+        $this->requestPage('wiki:syntax');
+
+        $this->assertSame('adminuser', $this->decodeOnlyLine()['user']);
     }
 
     /**

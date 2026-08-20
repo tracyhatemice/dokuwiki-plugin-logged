@@ -8,6 +8,8 @@
  */
 
 $meta['enabled'] = array('onoff');
+$meta['log_types'] = array('multicheckbox', '_choices' => array('page', 'media'), '_other' => 'never');
+$meta['skip_admin'] = array('onoff');
 $meta['ip'] = array('onoff');
 $meta['user'] = array('onoff');
 $meta['host_name'] = array('onoff');

@@ -6,6 +6,10 @@
  */
 
 $lang['enabled'] = "ログの有効化：";
+$lang['log_types'] = "記録する要求の種類：";
+$lang['log_types_page'] = "Wiki ページ";
+$lang['log_types_media'] = "メディアファイル";
+$lang['skip_admin'] = "管理者による要求を記録しない：";
 $lang['ip'] = "ログ IP：";
 $lang['user'] = "ログユーザー名：";
 $lang['host_name'] = "ログ PC 名：";
