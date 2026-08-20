@@ -118,20 +118,56 @@ class RequestRecordTest extends DokuWikiTest
     /**
      * @dataProvider provideMessages
      */
-    public function testMessageSummarisesTheRequest($act, $id, $expected)
+    public function testMessageSaysWhoDidWhat($context, $options, $expected)
     {
-        $this->assertSame($expected, $this->record(['id' => $id, 'act' => $act])->message());
+        $this->assertSame($expected, $this->record($context, $options)->message());
     }
 
     public static function provideMessages()
     {
         return [
-            'a page view' => ['show', 'wiki:syntax', 'show wiki:syntax'],
-            'an edit' => ['edit', 'wiki:syntax', 'edit wiki:syntax'],
-            'a media fetch' => ['media', 'wiki:logo.png', 'media wiki:logo.png'],
-            'an action with no page' => ['login', '', 'login'],
-            'neither' => ['', '', ''],
+            'a page view' => [
+                ['user' => 'bob', 'act' => 'show', 'id' => 'wiki:syntax'], [],
+                'bob show wiki:syntax',
+            ],
+            'an edit' => [
+                ['user' => 'bob', 'act' => 'edit', 'id' => 'wiki:syntax'], [],
+                'bob edit wiki:syntax',
+            ],
+            'a media fetch' => [
+                ['user' => 'bob', 'act' => 'media', 'id' => 'wiki:logo.png'], [],
+                'bob media wiki:logo.png',
+            ],
+            'nobody logged in' => [
+                ['user' => '', 'act' => 'show', 'id' => 'start'], [],
+                'anonymous show start',
+            ],
+            'an action with no page' => [
+                ['user' => 'bob', 'act' => 'login', 'id' => ''], [],
+                'bob login',
+            ],
+            'nobody, and no page' => [
+                ['user' => '', 'act' => 'login', 'id' => ''], [],
+                'anonymous login',
+            ],
+            'nothing at all' => [
+                ['user' => '', 'act' => '', 'id' => ''], [],
+                'anonymous',
+            ],
         ];
+    }
+
+    /**
+     * Switching the user field off has to keep names out of the message too,
+     * or the setting just moves them from one line to the other.
+     */
+    public function testMessageOmitsTheUserWhenTheFieldIsOff()
+    {
+        $record = $this->record(['user' => 'bob'], ['user' => 0]);
+
+        $this->assertSame('show wiki:syntax', $record->message());
+        $this->assertStringNotContainsString('bob', $record->message());
+        $this->assertStringNotContainsString('anonymous', $record->message());
     }
 
     /**
@@ -337,7 +373,7 @@ class RequestRecordTest extends DokuWikiTest
             ['id' => '', 'act' => '', 'ip' => '', 'user' => '', 'host' => '', 'query' => '', 'ua' => ''],
             $this->decode($record)
         );
-        $this->assertSame('', $record->message());
+        $this->assertSame('anonymous', $record->message());
         $this->assertTrue($record->isExcluded(), 'a request of no known type is not logged');
     }
 

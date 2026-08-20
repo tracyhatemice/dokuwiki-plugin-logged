@@ -113,7 +113,7 @@ class LoggingTest extends DokuWikiTest
         [$datetime, $source, $message] = explode("\t", $lines[0]);
         $this->assertMatchesRegularExpression('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $datetime);
         $this->assertSame('', $source, 'file and line are not meaningful for a request');
-        $this->assertSame('edit wiki:syntax', $message);
+        $this->assertSame('anonymous edit wiki:syntax', $message);
 
         // the detail line, indented by two spaces as the log viewer expects
         $this->assertStringStartsWith('  ', $lines[1]);
@@ -155,8 +155,9 @@ class LoggingTest extends DokuWikiTest
     {
         $this->loginAs('testuser');
 
-        $this->requestPage('wiki:syntax');
+        $this->requestPage('wiki:syntax', 'edit');
 
+        $this->assertSame('testuser edit wiki:syntax', $this->onlyMessage());
         $this->assertSame('testuser', $this->decodeOnlyLine()['user']);
     }
 
@@ -188,7 +189,7 @@ class LoggingTest extends DokuWikiTest
         $this->requestPage('wiki:syntax');
         $this->requestPage('playground:test');
 
-        $this->assertSame('show playground:test', $this->onlyMessage());
+        $this->assertSame('anonymous show playground:test', $this->onlyMessage());
     }
 
     /**
@@ -316,7 +317,7 @@ class LoggingTest extends DokuWikiTest
         $this->assertSame([], $this->loggedLines());
 
         $this->requestPage('wiki:syntax');
-        $this->assertSame('show wiki:syntax', $this->onlyMessage());
+        $this->assertSame('anonymous show wiki:syntax', $this->onlyMessage());
     }
 
     public function testPageLoggingCanBeSwitchedOff()
@@ -328,7 +329,7 @@ class LoggingTest extends DokuWikiTest
         $this->assertSame([], $this->loggedLines());
 
         $this->requestMedia('wiki:logo.png');
-        $this->assertSame('media wiki:logo.png', $this->onlyMessage());
+        $this->assertSame('anonymous media wiki:logo.png', $this->onlyMessage());
     }
 
     public function testNeitherTypeLogsNothing()

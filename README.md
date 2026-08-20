@@ -12,15 +12,20 @@ record as an indented detail line, which is the shape DokuWiki's Log Viewer
 renders as an entry with its details folded underneath.
 
 ```
-2026-08-20 14:03:11		edit wiki:syntax
+2026-08-20 14:03:11		bob edit wiki:syntax
   {"id":"wiki:syntax","act":"edit","ip":"192.0.2.10","user":"bob","query":"id=wiki:syntax&do=edit","ua":"Mozilla/5.0 …"}
-2026-08-20 14:03:19		media wiki:logo.png
-  {"id":"wiki:logo.png","act":"media","ip":"192.0.2.10","user":"bob","query":"","ua":"Mozilla/5.0 …"}
+2026-08-20 14:03:19		anonymous media wiki:logo.png
+  {"id":"wiki:logo.png","act":"media","ip":"198.51.100.7","user":"","query":"","ua":"Mozilla/5.0 …"}
 ```
 
 The summary line is the facility's own three tab-separated columns: the
 timestamp, an empty source column — a file and line number mean nothing for a
-request — and the message, which is the action followed by the page.
+request — and the message, which reads as who did what to which page. Visitors
+who are not logged in appear as `anonymous`.
+
+Switching the `user` setting off drops the name from the message as well as the
+details, leaving just the action and the page, so the setting really does keep
+names out of the log rather than moving them from one line to the other.
 
 The detail line is indented by two spaces and holds the whole record as one
 compact JSON object:
@@ -71,7 +76,12 @@ done
 To skim without `jq`, the summary lines alone read as a plain activity list:
 
 ```sh
-grep -hv '^  ' data/log/logged/*.log | cut -f3 | sort | uniq -c | sort -rn
+# what happened today, in order
+grep -v '^  ' data/log/logged/$(date +%F).log | cut -f1,3
+
+# busiest pages, ignoring anonymous traffic
+grep -hv '^  ' data/log/logged/*.log | cut -f3 | grep -v '^anonymous ' |
+    awk '{print $3}' | sort | uniq -c | sort -rn
 ```
 
 ## Configuration

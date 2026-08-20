@@ -28,6 +28,9 @@ final class RequestRecord
         'user_agent' => 'ua',
     ];
 
+    /** Stands in for the user in the message when nobody is logged in */
+    private const ANONYMOUS = 'anonymous';
+
     /** Request types logged when log_types is missing entirely */
     private const DEFAULT_TYPES = 'page,media';
 
@@ -112,15 +115,25 @@ final class RequestRecord
     /**
      * A one-line summary of the request, for the log's message column.
      *
-     * Kept to the action and the page, which is what makes a log skimmable;
-     * everything else is a keystroke away in the details line below it.
+     * Reads as who did what to which page: "bob edit wiki:syntax". Kept to
+     * those three things, which is what makes a log skimmable; everything else
+     * is a keystroke away in the details line below it.
+     *
+     * The user is named only while the user setting is on, so switching that
+     * off really does keep names out of the log rather than moving them from
+     * the details to the message.
      */
     public function message(): string
     {
-        $act = $this->value('act');
-        $id = $this->value('id');
+        $parts = [];
 
-        return trim($act . ' ' . $id);
+        if ($this->enabled('user')) {
+            $parts[] = $this->value('user') ?: self::ANONYMOUS;
+        }
+        $parts[] = $this->value('act');
+        $parts[] = $this->value('id');
+
+        return implode(' ', array_filter($parts, static fn($part) => $part !== ''));
     }
 
     /**
