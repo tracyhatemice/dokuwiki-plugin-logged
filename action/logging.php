@@ -25,9 +25,17 @@ class action_plugin_logged_logging extends ActionPlugin
     /** The log facility, and so also the directory name below $conf['logdir'] */
     public const FACILITY = 'logged';
 
+    /** Track single-request ActionRouter transitions without breaking synthetic unit tests */
+    private bool $requestActive = false;
+    private bool $pageLogged = false;
+
     /** @inheritdoc */
     public function register(EventHandler $controller): void
     {
+        // track real HTTP page request boundaries to avoid duplicate ActionRouter transition entries
+        $controller->register_hook('DOKUWIKI_STARTED', 'BEFORE', $this, 'onRequestStart');
+        $controller->register_hook('DOKUWIKI_DONE', 'AFTER', $this, 'onRequestDone');
+
         // wiki page requests
         $controller->register_hook('ACTION_ACT_PREPROCESS', 'BEFORE', $this, 'logPageRequest');
 
@@ -36,21 +44,42 @@ class action_plugin_logged_logging extends ActionPlugin
     }
 
     /**
+     * Mark the start of a real DokuWiki page request.
+     */
+    public function onRequestStart(Event $event, mixed $param): void
+    {
+        $this->requestActive = true;
+        $this->pageLogged = false;
+    }
+
+    /**
+     * Reset request-boundary tracking after DokuWiki finishes handling the request.
+     */
+    public function onRequestDone(Event $event, mixed $param): void
+    {
+        $this->requestActive = false;
+        $this->pageLogged = false;
+    }
+
+    /**
      * Log a wiki page request.
-     *
-     * The event carries the action name. Button submits can still deliver it as
-     * an array key, the same shape act_clean() guards against.
      */
     public function logPageRequest(Event $event, mixed $param): void
     {
         global $ID;
 
-        $act = $event->data;
-        if (is_array($act)) {
-            [$act] = array_keys($act);
+        if ($this->requestActive) {
+            if ($this->pageLogged) {
+                return;
+            }
+            $this->pageLogged = true;
         }
 
-        $this->write('page', (string)$ID, is_scalar($act) ? (string)$act : 'show');
+        $act = (is_string($event->data) || (is_array($event->data) && $event->data !== []))
+            ? act_clean($event->data)
+            : 'show';
+
+        $this->write('page', (string)$ID, $act);
     }
 
     /**
@@ -59,48 +88,82 @@ class action_plugin_logged_logging extends ActionPlugin
     public function logMediaRequest(Event $event, mixed $param): void
     {
         $media = is_array($event->data) ? ($event->data['media'] ?? '') : '';
+        $status = (is_array($event->data) && isset($event->data['status']) && is_numeric($event->data['status']))
+            ? (int)$event->data['status']
+            : null;
 
-        $this->write('media', is_scalar($media) ? (string)$media : '', 'media');
+        $this->write('media', is_scalar($media) ? (string)$media : '', 'media', $status);
     }
 
     /**
      * Assemble the record and hand it to the log facility.
+     *
+     * Short-circuits in cheapest-first order before collecting IP/UA/query/DNS.
      */
-    private function write(string $type, string $id, string $act): void
+    private function write(string $type, string $id, string $act, ?int $status = null): void
     {
         if (!$this->getConf('enabled')) return;
 
-        $record = new RequestRecord($this->context($type, $id, $act), $this->options());
-        if ($record->isExcluded()) return;
+        $logger = Logger::getInstance(self::FACILITY);
+        if (!$logger->isLogging()) return;
+
+        $options = $this->options();
+        if (!RequestRecord::isTypeLoggedFor($type, $options)) return;
+        if (RequestRecord::isTargetExcluded($type, $act, $id, $options)) return;
+
+        $isAdmin = $this->getConf('skip_admin') && auth_isadmin();
+        if ($isAdmin) return;
+
+        $record = new RequestRecord($this->context($type, $id, $act, $isAdmin, $status), $options);
 
         // a short summary as the message, the full record as the indented
         // details line below it; file and line have no meaning for a request
-        Logger::getInstance(self::FACILITY)->log($record->message(), $record->details(), null, null);
+        $logger->log($record->message(), $record->details(), null, null);
     }
 
     /**
      * Collect everything about the current request that may be logged.
      */
-    private function context(string $type, string $id, string $act): array
+    private function context(string $type, string $id, string $act, bool $isAdmin, ?int $status = null): array
     {
         /* @var dokuwiki\Input\Input $INPUT */
         global $INPUT;
+        global $conf;
 
-        $ip = clientIP(true);
+        $lookupHost = (bool)$this->getConf('host_name') && !empty($conf['dnslookups']);
+        $needIp = (bool)$this->getConf('ip') || $lookupHost;
+        $ip = $needIp ? clientIP(true) : '';
 
-        return [
+        $host = '';
+        if (
+            $lookupHost
+            && $ip !== ''
+            && $ip !== '0.0.0.0'
+            && $ip !== '::'
+            && filter_var($ip, FILTER_VALIDATE_IP) !== false
+        ) {
+            $resolved = @gethostbyaddr($ip);
+            if (is_string($resolved)) {
+                $host = $resolved;
+            }
+        }
+
+        $context = [
             'type' => $type,
-            // only ask who this is when the answer can change the outcome
-            'admin' => $this->getConf('skip_admin') && auth_isadmin(),
+            'admin' => $isAdmin,
             'id' => $id,
             'act' => $act,
             'ip' => $ip,
-            'user' => $INPUT->server->str('REMOTE_USER'),
-            // reverse DNS blocks the request, so only look it up when asked to
-            'host' => $this->getConf('host_name') ? (string)gethostbyaddr($ip) : '',
-            'query' => $INPUT->server->str('QUERY_STRING'),
-            'ua' => $INPUT->server->str('HTTP_USER_AGENT'),
+            'user' => $this->getConf('user') ? $INPUT->server->str('REMOTE_USER') : '',
+            'host' => $host,
+            'query' => $this->getConf('query_string') ? $INPUT->server->str('QUERY_STRING') : '',
+            'ua' => $this->getConf('user_agent') ? $INPUT->server->str('HTTP_USER_AGENT') : '',
         ];
+        if ($status !== null) {
+            $context['status'] = $status;
+        }
+
+        return $context;
     }
 
     /**

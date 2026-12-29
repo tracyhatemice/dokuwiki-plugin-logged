@@ -28,6 +28,51 @@ final class RequestRecord
         'user_agent' => 'ua',
     ];
 
+    public const MAX_ACT = 128;
+    public const MAX_ID = 512;
+    public const MAX_QUERY = 1024;
+    public const MAX_UA = 512;
+
+    /** Query parameter keys whose values carry secrets and must be redacted */
+    private const SENSITIVE_QUERY_KEYS = [
+        'pwauth',
+        'sectok',
+        'tok',
+        'p',
+        'pass',
+        'passchk',
+        'oldpass',
+        'newpass',
+        'password',
+        'token',
+        'code',
+        'key',
+        'secret',
+        'sig',
+        'signature',
+        'auth',
+    ];
+
+    /** Page-scoped content actions where ns_exclude applies (never wiki-wide security actions) */
+    private const PAGE_SCOPED_ACTIONS = [
+        'show',
+        'revisions',
+        'diff',
+        'backlink',
+        'source',
+        'edit',
+        'save',
+        'preview',
+        'draft',
+        'revert',
+        'subscribe',
+        'unsubscribe',
+        'conflict',
+        'locked',
+        'recover',
+        'draftdel',
+    ];
+
     /** Stands in for the user in the message when nobody is logged in */
     private const ANONYMOUS = 'anonymous';
 
@@ -41,7 +86,7 @@ final class RequestRecord
     private const EXCLUDE_FLAGS = 'ui';
 
     /**
-     * @param array $context Request data: type, admin, id, act, ip, user, host, query, ua
+     * @param array $context Request data: type, admin, id, act, ip, user, host, query, ua, status
      * @param array $options Plugin configuration: the toggles above, log_types,
      *                       skip_admin and ns_exclude
      */
@@ -59,9 +104,14 @@ final class RequestRecord
      */
     public function isExcluded(): bool
     {
-        return !$this->isTypeLogged()
+        return !self::isTypeLoggedFor($this->value('type'), $this->options)
             || $this->isSkippedAdmin()
-            || $this->matchesExcludePattern();
+            || self::isTargetExcluded(
+                $this->value('type'),
+                $this->value('act'),
+                $this->value('id'),
+                $this->options
+            );
     }
 
     /**
@@ -71,14 +121,14 @@ final class RequestRecord
      * cannot silently switch the whole log off. An empty one really does mean
      * neither, because that is an admin clearing both boxes on purpose.
      */
-    private function isTypeLogged(): bool
+    public static function isTypeLoggedFor(string $type, array $options): bool
     {
-        $raw = $this->options['log_types'] ?? self::DEFAULT_TYPES;
+        $raw = $options['log_types'] ?? self::DEFAULT_TYPES;
         if (!is_string($raw)) return true;
 
         $types = array_filter(array_map('trim', explode(',', $raw)));
 
-        return in_array($this->value('type'), $types, true);
+        return in_array($type, $types, true);
     }
 
     /**
@@ -90,26 +140,95 @@ final class RequestRecord
     }
 
     /**
-     * Does this request's page match the exclusion pattern?
+     * Does this request's target match the exclusion pattern?
      *
      * ns_exclude is a single regular expression, applied unanchored to the page
-     * id, so "playground" also covers "en:playground" and "jp:playground" as the
-     * translation plugin creates them. Delimiter and flags match what the config
-     * manager validates the setting with, so what passes there is what runs here.
+     * or local media id, so "playground" also covers "en:playground" and
+     * "jp:playground". Wiki-wide security/auth/admin actions (admin, login,
+     * search, media manager, etc.) and external media URLs are never excluded,
+     * so passing ?id=<excluded> cannot evade audit logging.
      *
      * A pattern that does not compile cannot reach here through the config
      * manager, only through a hand-edited local.php. In that case we keep
      * logging: for an audit log, recording too much beats silently recording
      * nothing.
      */
-    private function matchesExcludePattern(): bool
+    public static function isTargetExcluded(string $type, string $act, string $id, array $options): bool
     {
-        $pattern = $this->options['ns_exclude'] ?? '';
+        $pattern = $options['ns_exclude'] ?? '';
         if (!is_string($pattern) || $pattern === '') return false;
+
+        if ($type === 'page') {
+            $normalizedAct = strtolower($act);
+            $isPageScoped = in_array($normalizedAct, self::PAGE_SCOPED_ACTIONS, true)
+                || str_starts_with($normalizedAct, 'export_');
+            if (!$isPageScoped) {
+                return false;
+            }
+        } elseif ($type === 'media') {
+            if (preg_match('/^[a-z][a-z0-9+.-]*:\/\//i', $id) === 1) {
+                return false;
+            }
+        }
 
         $regex = self::EXCLUDE_DELIMITER . $pattern . self::EXCLUDE_DELIMITER . self::EXCLUDE_FLAGS;
 
-        return @preg_match($regex, $this->value('id')) === 1;
+        return @preg_match($regex, $id) === 1;
+    }
+
+    /**
+     * Redact sensitive query string parameter values in place.
+     */
+    public static function redactQuery(string $query, bool $redactUser = false): string
+    {
+        if ($query === '') {
+            return '';
+        }
+
+        $prefix = '';
+        if ($query[0] === '?') {
+            $prefix = '?';
+            $query = substr($query, 1);
+        }
+
+        if ($query === '') {
+            return $prefix;
+        }
+
+        $sensitive = self::SENSITIVE_QUERY_KEYS;
+        if ($redactUser) {
+            $sensitive[] = 'u';
+        }
+        $nestedSensitive = array_values(array_filter(
+            $sensitive,
+            static fn(string $key): bool => strlen($key) > 1
+        ));
+
+        $parts = explode('&', $query);
+        foreach ($parts as &$part) {
+            $eqPos = strpos($part, '=');
+            if ($eqPos === false) {
+                continue;
+            }
+            $rawKey = substr($part, 0, $eqPos);
+            $decodedKey = trim(urldecode($rawKey));
+            $baseKey = strtolower(trim((string)preg_replace('/\[.*$/s', '', $decodedKey)));
+            $isSensitive = in_array($baseKey, $sensitive, true);
+            if (!$isSensitive && preg_match_all('/\[([^\]]+)\]/s', $decodedKey, $matches) > 0) {
+                foreach ($matches[1] as $subKey) {
+                    if (in_array(strtolower(trim($subKey)), $nestedSensitive, true)) {
+                        $isSensitive = true;
+                        break;
+                    }
+                }
+            }
+            if ($isSensitive) {
+                $part = $rawKey . '=[REDACTED]';
+            }
+        }
+        unset($part);
+
+        return $prefix . implode('&', $parts);
     }
 
     /**
@@ -128,10 +247,11 @@ final class RequestRecord
         $parts = [];
 
         if ($this->enabled('user')) {
-            $parts[] = $this->value('user') ?: self::ANONYMOUS;
+            $user = self::sanitizeToken($this->value('user'));
+            $parts[] = $user !== '' ? $user : self::ANONYMOUS;
         }
-        $parts[] = $this->value('act');
-        $parts[] = $this->value('id');
+        $parts[] = self::sanitizeToken(self::capBytes($this->value('act'), self::MAX_ACT));
+        $parts[] = self::sanitizeToken(self::capBytes($this->value('id'), self::MAX_ID));
 
         return implode(' ', array_filter($parts, static fn($part) => $part !== ''));
     }
@@ -162,17 +282,50 @@ final class RequestRecord
     private function fields(): array
     {
         $fields = [
-            'id' => $this->value('id'),
-            'act' => $this->value('act'),
+            'id' => self::capBytes($this->value('id'), self::MAX_ID),
+            'act' => self::capBytes($this->value('act'), self::MAX_ACT),
         ];
 
         foreach (self::OPTIONAL_FIELDS as $setting => $key) {
             if ($this->enabled($setting)) {
-                $fields[$key] = $this->value($key);
+                $val = $this->value($key);
+                if ($key === 'query') {
+                    $val = self::redactQuery($val, !$this->enabled('user'));
+                    $val = self::capBytes($val, self::MAX_QUERY);
+                } elseif ($key === 'ua') {
+                    $val = self::capBytes($val, self::MAX_UA);
+                }
+                $fields[$key] = $val;
             }
         }
 
+        if (isset($this->context['status']) && is_numeric($this->context['status'])) {
+            $fields['status'] = (int)$this->context['status'];
+        }
+
         return $fields;
+    }
+
+    /**
+     * Strip ASCII control characters so summary tokens stay single-line and tab-free.
+     */
+    private static function sanitizeToken(string $text): string
+    {
+        return trim((string)preg_replace('/[\x00-\x1F\x7F]+/', ' ', $text));
+    }
+
+    /**
+     * Truncate a string to at most $max bytes on a valid UTF-8 boundary.
+     */
+    private static function capBytes(string $text, int $max): string
+    {
+        if (strlen($text) <= $max) {
+            return $text;
+        }
+        if (class_exists(\dokuwiki\Utf8\Clean::class)) {
+            return substr($text, 0, \dokuwiki\Utf8\Clean::correctIdx($text, $max, false));
+        }
+        return mb_strcut($text, 0, $max, 'UTF-8');
     }
 
     /**

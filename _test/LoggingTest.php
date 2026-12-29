@@ -379,6 +379,94 @@ class LoggingTest extends DokuWikiTest
         $this->assertSame('adminuser', $this->decodeOnlyLine()['user']);
     }
 
+    public function testDontLogSkipsLogging()
+    {
+        global $conf;
+        $conf['dontlog'] = 'logged';
+        // Reload logger instance so it picks up updated $conf['dontlog']
+        $logger = Logger::getInstance('logged');
+        $ref = new \ReflectionProperty(Logger::class, 'isLogging');
+        $ref->setValue($logger, false);
+
+        try {
+            $this->requestPage('wiki:syntax');
+            $this->requestMedia('wiki:logo.png');
+            $this->assertSame([], $this->loggedLines());
+        } finally {
+            $ref->setValue($logger, true);
+            $conf['dontlog'] = '';
+        }
+    }
+
+    public function testMediaRequestRecordsHttpStatus()
+    {
+        $data = ['media' => 'wiki:secret.png', 'status' => 403];
+        (new Event('FETCH_MEDIA_STATUS', $data))->advise_before();
+
+        $fields = $this->decodeOnlyLine();
+        $this->assertSame('wiki:secret.png', $fields['id']);
+        $this->assertSame(403, $fields['status'] ?? null);
+    }
+
+    public function testActionRouterTransitionsLogOnlyOncePerHttpRequest()
+    {
+        global $AUTH_ACL, $conf;
+        $conf['useacl'] = 1;
+        $AUTH_ACL = [
+            "*               @ALL           0\n",
+        ];
+
+        $request = new \TestRequest();
+        $request->get(['id' => 'private:secret']);
+
+        // show -> denied transition must produce exactly 1 entry (2 lines), not 2 entries (4 lines)
+        $lines = $this->loggedLines();
+        $this->assertCount(2, $lines);
+        $first = json_decode(substr($lines[1], 2), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('private:secret', $first['id']);
+        $this->assertSame('show', $first['act']);
+
+        // A second independent HTTP request must still log normally (onRequestDone reset state)
+        $secondRequest = new \TestRequest();
+        $secondRequest->get(['id' => 'private:second']);
+        $linesAfterSecond = $this->loggedLines();
+        $this->assertCount(4, $linesAfterSecond);
+        $second = json_decode(substr($linesAfterSecond[3], 2), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('private:second', $second['id']);
+        $this->assertSame('show', $second['act']);
+    }
+
+    public function testDnsLookupsDisabledSkipsReverseLookupAndEmptyArrayActDefaultsToShow()
+    {
+        global $conf, $ID, $INPUT;
+        $conf['plugin']['logged']['host_name'] = 1;
+        $conf['dnslookups'] = 0;
+        $INPUT->server->set('REMOTE_ADDR', '127.0.0.1');
+        $ID = 'wiki:syntax';
+
+        $emptyAct = [];
+        (new Event('ACTION_ACT_PREPROCESS', $emptyAct))->advise_before();
+
+        $fields = $this->decodeOnlyLine();
+        $this->assertSame('show', $fields['act']);
+        $this->assertSame('', $fields['host']);
+    }
+
+    public function testActionIsNormalizedWithActCleanAndQuerySecretsRedactedEndToEnd()
+    {
+        global $INPUT;
+        $INPUT->server->set('QUERY_STRING', 'do=resendpwd&pwauth=secret123&sectok=csrf456&id=start');
+
+        $this->requestPage('wiki:syntax', "show\nforged");
+
+        $fields = $this->decodeOnlyLine();
+        $this->assertSame('showforged', $fields['act']);
+        $this->assertStringNotContainsString('secret123', $fields['query']);
+        $this->assertStringNotContainsString('csrf456', $fields['query']);
+        $this->assertStringContainsString('pwauth=[REDACTED]', $fields['query']);
+        $this->assertStringContainsString('sectok=[REDACTED]', $fields['query']);
+    }
+
     /**
      * The decoded details of the single request expected in the log.
      */

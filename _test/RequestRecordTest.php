@@ -384,4 +384,115 @@ class RequestRecordTest extends DokuWikiTest
         $this->assertSame(['id' => 'wiki:syntax', 'act' => 'show'], $this->decode($record));
         $this->assertFalse($record->isExcluded());
     }
+
+    public function testSensitiveQueryParametersAreRedacted()
+    {
+        $query = 'do=resendpwd&pwauth=resetSecret&sectok=csrf123&tok=media456'
+            . '&P=pwd1&pass[]=pwd2&oldpass=old1&newpass=new2&password=pw3&u=alice&id=wiki:syntax';
+        $fields = $this->decode($this->record(['query' => $query], ['user' => 1]));
+
+        $this->assertSame(
+            'do=resendpwd&pwauth=[REDACTED]&sectok=[REDACTED]&tok=[REDACTED]'
+            . '&P=[REDACTED]&pass[]=[REDACTED]&oldpass=[REDACTED]&newpass=[REDACTED]'
+            . '&password=[REDACTED]&u=alice&id=wiki:syntax',
+            $fields['query']
+        );
+
+        // With user=0, u= must also be redacted
+        $anonFields = $this->decode(
+            $this->record(['query' => '?u=alice&token=xyz&code=oauth&sig=s1&do=login'], ['user' => 0])
+        );
+        $this->assertSame(
+            '?u=[REDACTED]&token=[REDACTED]&code=[REDACTED]&sig=[REDACTED]&do=login',
+            $anonFields['query']
+        );
+
+        // PHP query parser edge cases: leading +/space, percent-encoded keys, newline in brackets, nested keys
+        $bypassQuery = '+pwauth=s1&%20sectok=s2&%70%77%61%75%74%68=s3'
+            . '&pass%5B%0A%5D=s4&user[pass]=s5&a[token]=s6&arr[p]=keep';
+        $bypassFields = $this->decode($this->record(['query' => $bypassQuery], ['user' => 1]));
+        $this->assertSame(
+            '+pwauth=[REDACTED]&%20sectok=[REDACTED]&%70%77%61%75%74%68=[REDACTED]'
+            . '&pass%5B%0A%5D=[REDACTED]&user[pass]=[REDACTED]&a[token]=[REDACTED]&arr[p]=keep',
+            $bypassFields['query']
+        );
+    }
+
+    public function testNsExcludeDoesNotSuppressWikiWideActionsOrExternalMedia()
+    {
+        $wikiWide = [
+            'admin',
+            'login',
+            'logout',
+            'register',
+            'resendpwd',
+            'profile',
+            'profile_delete',
+            'search',
+            'media',
+            'recent',
+            'index',
+        ];
+        foreach ($wikiWide as $act) {
+            $record = $this->record(
+                ['type' => 'page', 'act' => $act, 'id' => 'playground'],
+                ['ns_exclude' => 'playground']
+            );
+            $this->assertFalse($record->isExcluded(), "Wiki-wide action '$act' must not be excluded by ns_exclude");
+        }
+
+        $extMedia = $this->record(
+            ['type' => 'media', 'act' => 'media', 'id' => 'https://example.com/playground.png'],
+            ['ns_exclude' => 'playground']
+        );
+        $this->assertFalse($extMedia->isExcluded(), 'External media URL must not be excluded by ns_exclude');
+
+        // Page-scoped actions and local media still honor ns_exclude
+        foreach (['show', 'edit', 'export_raw', 'diff', 'revisions'] as $act) {
+            $record = $this->record(
+                ['type' => 'page', 'act' => $act, 'id' => 'playground:test'],
+                ['ns_exclude' => 'playground']
+            );
+            $this->assertTrue($record->isExcluded(), "Page-scoped action '$act' should still be excluded");
+        }
+        $localMedia = $this->record(
+            ['type' => 'media', 'act' => 'media', 'id' => 'playground:img.png'],
+            ['ns_exclude' => 'playground']
+        );
+        $this->assertTrue($localMedia->isExcluded());
+    }
+
+    public function testMessageSanitizesControlCharsFieldsAreCappedAndMediaStatusIncluded()
+    {
+        $msgRecord = $this->record([
+            'user' => "bob\tforged",
+            'act' => "show\r\nforged",
+            'id' => "wiki:syntax\nnext",
+        ]);
+        $msg = $msgRecord->message();
+        $this->assertStringNotContainsString("\n", $msg);
+        $this->assertStringNotContainsString("\r", $msg);
+        $this->assertStringNotContainsString("\t", $msg);
+
+        $longUtf8 = str_repeat('中', 500); // 1500 bytes
+        $longAct = str_repeat('a', 500);
+        $capRecord = $this->record([
+            'type' => 'media',
+            'act' => $longAct,
+            'id' => $longUtf8,
+            'query' => 'q=' . $longUtf8,
+            'ua' => $longUtf8,
+            'status' => 403,
+        ]);
+        $capFields = $this->decode($capRecord);
+        $this->assertLessThanOrEqual(128, strlen($capFields['act']));
+        $this->assertLessThanOrEqual(512, strlen($capFields['id']));
+        $this->assertLessThanOrEqual(1024, strlen($capFields['query']));
+        $this->assertLessThanOrEqual(512, strlen($capFields['ua']));
+        $this->assertTrue(mb_check_encoding($capFields['id'], 'UTF-8'));
+        $this->assertTrue(mb_check_encoding($capFields['query'], 'UTF-8'));
+        $this->assertTrue(mb_check_encoding($capFields['ua'], 'UTF-8'));
+        $this->assertSame(403, $capFields['status']);
+        $this->assertLessThanOrEqual(128 + 512 + 32, strlen($capRecord->message()));
+    }
 }
