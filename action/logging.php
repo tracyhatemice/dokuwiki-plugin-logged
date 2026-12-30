@@ -17,9 +17,6 @@ use dokuwiki\Extension\EventHandler;
 use dokuwiki\Logger;
 use dokuwiki\plugin\logged\RequestRecord;
 
-// must be run within Dokuwiki
-if (!defined('DOKU_INC')) die();
-
 class action_plugin_logged_logging extends ActionPlugin
 {
     /** The log facility, and so also the directory name below $conf['logdir'] */
