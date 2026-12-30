@@ -2,6 +2,8 @@
 
 namespace dokuwiki\plugin\logged;
 
+use dokuwiki\Utf8\Clean;
+
 /**
  * A single request, as it will appear in the log.
  *
@@ -12,7 +14,7 @@ namespace dokuwiki\plugin\logged;
  *
  * @license GPL 2 http://www.gnu.org/licenses/gpl-2.0.html
  */
-final class RequestRecord
+final readonly class RequestRecord
 {
     /**
      * Switchable fields, as "config setting" => "key in the logged JSON".
@@ -91,8 +93,8 @@ final class RequestRecord
      *                       skip_admin and ns_exclude
      */
     public function __construct(
-        private readonly array $context,
-        private readonly array $options
+        private array $context,
+        private array $options
     ) {
     }
 
@@ -126,7 +128,7 @@ final class RequestRecord
         $raw = $options['log_types'] ?? self::DEFAULT_TYPES;
         if (!is_string($raw)) return true;
 
-        $types = array_filter(array_map('trim', explode(',', $raw)));
+        $types = array_filter(array_map(trim(...), explode(',', $raw)));
 
         return in_array($type, $types, true);
     }
@@ -247,11 +249,11 @@ final class RequestRecord
         $parts = [];
 
         if ($this->enabled('user')) {
-            $user = self::sanitizeToken($this->value('user'));
+            $user = $this->sanitizeToken($this->value('user'));
             $parts[] = $user !== '' ? $user : self::ANONYMOUS;
         }
-        $parts[] = self::sanitizeToken(self::capBytes($this->value('act'), self::MAX_ACT));
-        $parts[] = self::sanitizeToken(self::capBytes($this->value('id'), self::MAX_ID));
+        $parts[] = $this->sanitizeToken($this->capBytes($this->value('act'), self::MAX_ACT));
+        $parts[] = $this->sanitizeToken($this->capBytes($this->value('id'), self::MAX_ID));
 
         return implode(' ', array_filter($parts, static fn($part) => $part !== ''));
     }
@@ -282,8 +284,8 @@ final class RequestRecord
     private function fields(): array
     {
         $fields = [
-            'id' => self::capBytes($this->value('id'), self::MAX_ID),
-            'act' => self::capBytes($this->value('act'), self::MAX_ACT),
+            'id' => $this->capBytes($this->value('id'), self::MAX_ID),
+            'act' => $this->capBytes($this->value('act'), self::MAX_ACT),
         ];
 
         foreach (self::OPTIONAL_FIELDS as $setting => $key) {
@@ -291,9 +293,9 @@ final class RequestRecord
                 $val = $this->value($key);
                 if ($key === 'query') {
                     $val = self::redactQuery($val, !$this->enabled('user'));
-                    $val = self::capBytes($val, self::MAX_QUERY);
+                    $val = $this->capBytes($val, self::MAX_QUERY);
                 } elseif ($key === 'ua') {
-                    $val = self::capBytes($val, self::MAX_UA);
+                    $val = $this->capBytes($val, self::MAX_UA);
                 }
                 $fields[$key] = $val;
             }
@@ -309,7 +311,7 @@ final class RequestRecord
     /**
      * Strip ASCII control characters so summary tokens stay single-line and tab-free.
      */
-    private static function sanitizeToken(string $text): string
+    private function sanitizeToken(string $text): string
     {
         return trim((string)preg_replace('/[\x00-\x1F\x7F]+/', ' ', $text));
     }
@@ -317,13 +319,13 @@ final class RequestRecord
     /**
      * Truncate a string to at most $max bytes on a valid UTF-8 boundary.
      */
-    private static function capBytes(string $text, int $max): string
+    private function capBytes(string $text, int $max): string
     {
         if (strlen($text) <= $max) {
             return $text;
         }
-        if (class_exists(\dokuwiki\Utf8\Clean::class)) {
-            return substr($text, 0, \dokuwiki\Utf8\Clean::correctIdx($text, $max, false));
+        if (class_exists(Clean::class)) {
+            return substr($text, 0, Clean::correctIdx($text, $max, false));
         }
         return mb_strcut($text, 0, $max, 'UTF-8');
     }
